@@ -45,6 +45,7 @@ export function matches(site, item) {
   return !inc.length || inc.some((w) => text.includes(w.toLowerCase()));
 }
 
+// JSON 값은 문자열로 만들어 $n::text::jsonb 로 넘긴다. $n::jsonb 로 쓰면 연결 라이브러리가 한 번 더 문자열로 감싸 저장한다.
 const SITE_COLS = "id, url, name, rule, include, exclude, method, created_at, last_checked_at, last_ok_at, last_error, fail_count, last_count";
 const POST_COLS = "p.id, p.site_id, p.title, p.url, p.date::text as date, p.tags, p.org, p.deadline::text as deadline, p.found_at, p.is_new, p.matched, p.read";
 
@@ -53,7 +54,7 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
   // 요청을 보내도 되는 웹 화면 주소. 다른 사이트의 페이지가 방문자 브라우저를 통해 몰래 요청하는 것을 막는다.
   const origins = new Set([webUrl, ...(env.ALLOWED_ORIGINS ?? "").split(",")].filter(Boolean).map((u) => new URL(u.trim()).origin));
   const getSetting = async (key) => (await db.q("select value from settings where key = $1", [key]))[0]?.value ?? null;
-  const setSetting = (key, value) => db.q("insert into settings(key, value) values ($1, $2::jsonb) on conflict (key) do update set value = excluded.value", [key, JSON.stringify(value)]);
+  const setSetting = (key, value) => db.q("insert into settings(key, value) values ($1, $2::text::jsonb) on conflict (key) do update set value = excluded.value", [key, JSON.stringify(value)]);
 
   async function load(url, rule) {
     const page = await fetchPage(url);
@@ -68,8 +69,8 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
       const rows = found.items.map((i) => ({ ...i, matched: matches(site, i) }));
       const added = await db.q(
         `insert into posts (site_id, key, title, url, date, tags, org, deadline, matched, is_new, read)
-         select $1, x.key, x.title, x.url, x.date, coalesce(x.tags, '[]'::jsonb), x.org, x.deadline, x.matched, $3, $4
-         from jsonb_to_recordset($2::jsonb) as x(key text, title text, url text, date date, tags jsonb, org text, deadline date, matched boolean)
+         select $1::int, x.key, x.title, x.url, x.date, coalesce(x.tags, '[]'::jsonb), x.org, x.deadline, x.matched, $3::boolean, $4::boolean
+         from jsonb_to_recordset($2::text::jsonb) as x(key text, title text, url text, date date, tags jsonb, org text, deadline date, matched boolean)
          on conflict (site_id, key) do nothing returning id, matched`,
         [site.id, JSON.stringify(rows), !first, first]);
       await db.q("update sites set last_checked_at = now(), last_ok_at = now(), last_error = null, fail_count = 0, last_count = $2, method = $3 where id = $1",
@@ -96,7 +97,7 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
       console.error(e);
       return { sent: 0, error: e.message };
     }
-    await db.q("update posts set notified_at = now() where id in (select (jsonb_array_elements_text($1::jsonb))::int)", [JSON.stringify(posts.map((p) => p.id))]);
+    await db.q("update posts set notified_at = now() where id in (select (jsonb_array_elements_text($1::text::jsonb))::int)", [JSON.stringify(posts.map((p) => p.id))]);
     return { sent: posts.length };
   }
 
@@ -118,7 +119,7 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
        where p.is_new and p.matched and p.digested_at is null and p.found_at > now() - interval '3 days' order by p.id desc`);
     if (!posts.length) return { sent: 0 };
     try { await kakaoSend(kakaoDigestText(posts)); } catch (e) { console.error(e); return { sent: 0, error: e.message }; }
-    await db.q("update posts set digested_at = now() where id in (select (jsonb_array_elements_text($1::jsonb))::int)", [JSON.stringify(posts.map((p) => p.id))]);
+    await db.q("update posts set digested_at = now() where id in (select (jsonb_array_elements_text($1::text::jsonb))::int)", [JSON.stringify(posts.map((p) => p.id))]);
     return { sent: posts.length };
   }
 
@@ -183,7 +184,7 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
       const rule = body.rule?.pattern ? { pattern: String(body.rule.pattern).slice(0, 500) } : {};
       if ((await db.q("select 1 from sites where url = $1", [url])).length) throw new UserError("이미 등록된 주소입니다.");
       if ((await db.q("select count(*)::int as n from sites"))[0].n >= 40) throw new UserError("사이트는 40개까지 등록할 수 있습니다.");
-      const [site] = await db.q(`insert into sites (url, name, rule, include, exclude) values ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb) returning ${SITE_COLS}`,
+      const [site] = await db.q(`insert into sites (url, name, rule, include, exclude) values ($1, $2, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb) returning ${SITE_COLS}`,
         [url, name, JSON.stringify(rule), JSON.stringify(words(body.include)), JSON.stringify(words(body.exclude))]);
       const check = await checkSite(site);
       if (!check.ok) {
@@ -201,12 +202,12 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
         include: body.include !== undefined ? words(body.include) : site.include,
         exclude: body.exclude !== undefined ? words(body.exclude) : site.exclude,
       };
-      await db.q("update sites set name = $2, include = $3::jsonb, exclude = $4::jsonb where id = $1", [id, next.name, JSON.stringify(next.include), JSON.stringify(next.exclude)]);
+      await db.q("update sites set name = $2, include = $3::text::jsonb, exclude = $4::text::jsonb where id = $1", [id, next.name, JSON.stringify(next.include), JSON.stringify(next.exclude)]);
       // 필터가 바뀌면 이미 모은 글에도 다시 적용한다. 예전 글이 새 글처럼 알림으로 나가지 않게 보낸 것으로 표시한다.
       const posts = await db.q("select id, title, org, tags from posts where site_id = $1", [id]);
       await db.q(
         `update posts p set matched = x.m, notified_at = coalesce(p.notified_at, now()), digested_at = coalesce(p.digested_at, now())
-         from jsonb_to_recordset($1::jsonb) as x(id int, m boolean) where p.id = x.id`,
+         from jsonb_to_recordset($1::text::jsonb) as x(id int, m boolean) where p.id = x.id`,
         [JSON.stringify(posts.map((p) => ({ id: p.id, m: matches(next, p) })))]);
       return json({ ok: true });
     }
@@ -227,7 +228,7 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
     if (method === "POST" && path === "/digest") return json(await sendDigest());
 
     if (method === "POST" && path === "/posts/read") {
-      if (Array.isArray(body.ids)) await db.q("update posts set read = true where id in (select (jsonb_array_elements_text($1::jsonb))::int)", [JSON.stringify(body.ids.map(Number).filter(Number.isInteger))]);
+      if (Array.isArray(body.ids)) await db.q("update posts set read = true where id in (select (jsonb_array_elements_text($1::text::jsonb))::int)", [JSON.stringify(body.ids.map(Number).filter(Number.isInteger))]);
       else await db.q("update posts set read = true where not read");
       return json({ ok: true });
     }

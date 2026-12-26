@@ -1,3 +1,5 @@
+project_id = "notice-watcher"
+
 # 이 함수는 자체 비밀번호(x-app-key)로 보호하고, 카카오 로그인 후 돌아오는 주소도 받아야 하므로
 # Supabase의 기본 JWT 검사를 끈다.
 [functions.api]
