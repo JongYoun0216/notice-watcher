@@ -1,0 +1,305 @@
+// 요청 처리: 사이트 등록, 새 글 확인, 알림 전송
+import { fetchPage, robotsStatus, checkUrl, UserError } from "./fetcher.js";
+import { extract, isLinkareer, LINKAREER_INTERESTS } from "./extract.js";
+import { telegramReady, sendTelegram, telegramMessages, kakaoDigestText, kakaoAuthUrl, kakaoExchange, sendKakao } from "./notify.js";
+
+const CORS = {
+  "vary": "origin",
+  "access-control-allow-headers": "content-type, x-app-key, x-cron-key",
+  "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
+};
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { ...CORS, "content-type": "application/json; charset=utf-8" } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const words = (v) => [...new Set((Array.isArray(v) ? v : String(v ?? "").split(/[,\n]/)).map((s) => String(s).trim()).filter(Boolean))].slice(0, 30);
+
+async function same(a, b) {
+  if (!a || !b) return false;
+  const h = async (s) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+  const [x, y] = await Promise.all([h(a), h(b)]);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+// 링커리어 주소는 최신순으로 맞추고, 고른 관심 분야를 주소에 넣는다.
+export function normalizeUrl(raw, interests) {
+  const url = checkUrl(String(raw ?? "").trim());
+  url.hash = "";
+  if (isLinkareer(url.href) && url.pathname.startsWith("/list/")) {
+    url.searchParams.delete("page");
+    url.searchParams.set("filterBy_status", "OPEN");
+    url.searchParams.set("orderBy_direction", "DESC");
+    url.searchParams.set("orderBy_field", "CREATED_AT");
+    if (Array.isArray(interests)) {
+      url.searchParams.delete("filterBy_interestIDs");
+      for (const id of interests) if (LINKAREER_INTERESTS[id]) url.searchParams.append("filterBy_interestIDs", String(id));
+    }
+  }
+  return url.href;
+}
+
+export function matches(site, item) {
+  const text = [item.title, item.org, ...(item.tags ?? [])].filter(Boolean).join(" ").toLowerCase();
+  const inc = site.include ?? [], exc = site.exclude ?? [];
+  if (exc.some((w) => text.includes(w.toLowerCase()))) return false;
+  return !inc.length || inc.some((w) => text.includes(w.toLowerCase()));
+}
+
+const SITE_COLS = "id, url, name, rule, include, exclude, method, created_at, last_checked_at, last_ok_at, last_error, fail_count, last_count";
+const POST_COLS = "p.id, p.site_id, p.title, p.url, p.date::text as date, p.tags, p.org, p.deadline::text as deadline, p.found_at, p.is_new, p.matched, p.read";
+
+export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }) {
+  const webUrl = env.WEB_URL || "https://example.com";
+  // 요청을 보내도 되는 웹 화면 주소. 다른 사이트의 페이지가 방문자 브라우저를 통해 몰래 요청하는 것을 막는다.
+  const origins = new Set([webUrl, ...(env.ALLOWED_ORIGINS ?? "").split(",")].filter(Boolean).map((u) => new URL(u.trim()).origin));
+  const getSetting = async (key) => (await db.q("select value from settings where key = $1", [key]))[0]?.value ?? null;
+  const setSetting = (key, value) => db.q("insert into settings(key, value) values ($1, $2::jsonb) on conflict (key) do update set value = excluded.value", [key, JSON.stringify(value)]);
+
+  async function load(url, rule) {
+    const page = await fetchPage(url);
+    return extract(page.text, page.url, rule ?? {});
+  }
+
+  async function checkSite(site) {
+    try {
+      const found = await load(site.url, site.rule);
+      if (!found.items.length) throw new UserError("글 목록을 찾지 못했습니다. 사이트 구조가 바뀌었을 수 있습니다.");
+      const first = !site.last_ok_at;
+      const rows = found.items.map((i) => ({ ...i, matched: matches(site, i) }));
+      const added = await db.q(
+        `insert into posts (site_id, key, title, url, date, tags, org, deadline, matched, is_new, read)
+         select $1, x.key, x.title, x.url, x.date, coalesce(x.tags, '[]'::jsonb), x.org, x.deadline, x.matched, $3, $4
+         from jsonb_to_recordset($2::jsonb) as x(key text, title text, url text, date date, tags jsonb, org text, deadline date, matched boolean)
+         on conflict (site_id, key) do nothing returning id, matched`,
+        [site.id, JSON.stringify(rows), !first, first]);
+      await db.q("update sites set last_checked_at = now(), last_ok_at = now(), last_error = null, fail_count = 0, last_count = $2, method = $3 where id = $1",
+        [site.id, found.items.length, found.method]);
+      return { ok: true, first, count: found.items.length, added: first ? 0 : added.filter((r) => r.matched).length };
+    } catch (e) {
+      if (!(e instanceof UserError)) console.error("checkSite", site.url, e);
+      const message = e instanceof UserError ? e.message : "확인하는 중 오류가 발생했습니다.";
+      const [row] = await db.q("update sites set last_checked_at = now(), last_error = $2, fail_count = fail_count + 1 where id = $1 returning fail_count", [site.id, message]);
+      return { ok: false, error: message, failCount: row?.fail_count ?? 0 };
+    }
+  }
+
+  // 아직 텔레그램으로 보내지 않은 새 글을 보낸다. 실패하면 표시를 남기지 않아 다음 실행 때 다시 시도한다.
+  async function flushTelegram() {
+    if (!telegramReady(env)) return { sent: 0, skipped: "텔레그램이 설정되지 않았습니다." };
+    const posts = await db.q(
+      `select ${POST_COLS}, s.name as site_name from posts p join sites s on s.id = p.site_id
+       where p.is_new and p.matched and p.notified_at is null and p.found_at > now() - interval '3 days' order by p.site_id, p.id desc`);
+    if (!posts.length) return { sent: 0 };
+    try {
+      for (const m of telegramMessages(posts)) await sendTelegram(env, fetchImpl, m);
+    } catch (e) {
+      console.error(e);
+      return { sent: 0, error: e.message };
+    }
+    await db.q("update posts set notified_at = now() where id in (select (jsonb_array_elements_text($1::jsonb))::int)", [JSON.stringify(posts.map((p) => p.id))]);
+    return { sent: posts.length };
+  }
+
+  async function kakaoSend(text) {
+    const tokens = await getSetting("kakao");
+    try {
+      const next = await sendKakao(env, fetchImpl, tokens, text, webUrl);
+      if (next !== tokens) await setSetting("kakao", next);
+    } catch (e) {
+      if (e.tokens && e.tokens !== tokens) await setSetting("kakao", e.tokens);
+      throw e;
+    }
+  }
+
+  async function sendDigest() {
+    if (!(await getSetting("kakao"))?.refresh) return { sent: 0, skipped: "카카오톡이 연결되지 않았습니다." };
+    const posts = await db.q(
+      `select ${POST_COLS}, s.name as site_name from posts p join sites s on s.id = p.site_id
+       where p.is_new and p.matched and p.digested_at is null and p.found_at > now() - interval '3 days' order by p.id desc`);
+    if (!posts.length) return { sent: 0 };
+    try { await kakaoSend(kakaoDigestText(posts)); } catch (e) { console.error(e); return { sent: 0, error: e.message }; }
+    await db.q("update posts set digested_at = now() where id in (select (jsonb_array_elements_text($1::jsonb))::int)", [JSON.stringify(posts.map((p) => p.id))]);
+    return { sent: posts.length };
+  }
+
+  async function runAll() {
+    const sites = await db.q(`select ${SITE_COLS} from sites order by id`);
+    const results = [];
+    for (const site of sites) {
+      const r = await checkSite(site);
+      results.push({ site: site.name, ...r });
+      // 세 번 연속 실패한 순간에 한 번만 알린다
+      if (!r.ok && r.failCount === 3 && telegramReady(env)) {
+        await sendTelegram(env, fetchImpl, `⚠️ <b>${site.name.replace(/[<>&]/g, "")}</b> 수집 오류가 3번 이어졌습니다.\n${r.error.replace(/[<>&]/g, "")}`).catch((e) => console.error(e));
+      }
+    }
+    const telegram = await flushTelegram();
+    // 한국 시각 20시 이후 첫 실행에서 하루 요약을 보낸다
+    const kst = new Date(now().getTime() + 9 * 3600e3);
+    const today = kst.toISOString().slice(0, 10);
+    let digest = null;
+    if (kst.getUTCHours() >= 20 && (await getSetting("digest_day")) !== today) {
+      digest = await sendDigest();
+      if (!digest.error) await setSetting("digest_day", today);
+    }
+    return { results, telegram, digest };
+  }
+
+  async function state() {
+    const [sites, posts, kakao] = await Promise.all([
+      db.q(`select ${SITE_COLS} from sites order by id`),
+      // 같은 때 발견한 글은 게시판에 나온 순서대로 보여 준다
+      db.q(`select ${POST_COLS} from posts p order by p.found_at desc, p.id limit 400`),
+      getSetting("kakao"),
+    ]);
+    return {
+      sites, posts, interests: LINKAREER_INTERESTS, locked: Boolean(env.APP_PASSWORD),
+      telegram: telegramReady(env),
+      kakao: { available: Boolean(env.KAKAO_REST_KEY), connected: Boolean(kakao?.refresh), expires: kakao?.refresh_exp ?? null },
+    };
+  }
+
+  async function preview(body) {
+    const url = normalizeUrl(body.url, body.interests);
+    const [found, allowed] = await Promise.all([load(url, body.rule), robotsStatus(url)]);
+    return {
+      url, method: found.method, count: found.items.length, items: found.items.slice(0, 8), pattern: found.pattern ?? null,
+      candidates: found.candidates ?? [], pageTitle: found.pageTitle ?? "", robotsAllowed: allowed,
+      linkareer: isLinkareer(url), interests: new URL(url).searchParams.getAll("filterBy_interestIDs").map(Number),
+    };
+  }
+
+  async function route(req, path) {
+    const method = req.method;
+    const body = ["POST", "PATCH"].includes(method) ? await req.json().catch(() => ({})) : {};
+    const id = Number(/^\/sites\/(\d+)/.exec(path)?.[1]);
+
+    if (method === "GET" && path === "/state") return json(await state());
+    if (method === "POST" && path === "/preview") return json(await preview(body));
+
+    if (method === "POST" && path === "/sites") {
+      const url = normalizeUrl(body.url, body.interests);
+      const name = String(body.name ?? "").trim().slice(0, 40) || new URL(url).hostname;
+      const rule = body.rule?.pattern ? { pattern: String(body.rule.pattern).slice(0, 500) } : {};
+      if ((await db.q("select 1 from sites where url = $1", [url])).length) throw new UserError("이미 등록된 주소입니다.");
+      if ((await db.q("select count(*)::int as n from sites"))[0].n >= 40) throw new UserError("사이트는 40개까지 등록할 수 있습니다.");
+      const [site] = await db.q(`insert into sites (url, name, rule, include, exclude) values ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb) returning ${SITE_COLS}`,
+        [url, name, JSON.stringify(rule), JSON.stringify(words(body.include)), JSON.stringify(words(body.exclude))]);
+      const check = await checkSite(site);
+      if (!check.ok) {
+        await db.q("delete from sites where id = $1", [site.id]);
+        throw new UserError(check.error);
+      }
+      return json({ ok: true, check });
+    }
+
+    if (id && method === "PATCH" && path === `/sites/${id}`) {
+      const [site] = await db.q(`select ${SITE_COLS} from sites where id = $1`, [id]);
+      if (!site) return json({ error: "사이트를 찾을 수 없습니다." }, 404);
+      const next = {
+        name: body.name !== undefined ? String(body.name).trim().slice(0, 40) || site.name : site.name,
+        include: body.include !== undefined ? words(body.include) : site.include,
+        exclude: body.exclude !== undefined ? words(body.exclude) : site.exclude,
+      };
+      await db.q("update sites set name = $2, include = $3::jsonb, exclude = $4::jsonb where id = $1", [id, next.name, JSON.stringify(next.include), JSON.stringify(next.exclude)]);
+      // 필터가 바뀌면 이미 모은 글에도 다시 적용한다. 예전 글이 새 글처럼 알림으로 나가지 않게 보낸 것으로 표시한다.
+      const posts = await db.q("select id, title, org, tags from posts where site_id = $1", [id]);
+      await db.q(
+        `update posts p set matched = x.m, notified_at = coalesce(p.notified_at, now()), digested_at = coalesce(p.digested_at, now())
+         from jsonb_to_recordset($1::jsonb) as x(id int, m boolean) where p.id = x.id`,
+        [JSON.stringify(posts.map((p) => ({ id: p.id, m: matches(next, p) })))]);
+      return json({ ok: true });
+    }
+
+    if (id && method === "DELETE" && path === `/sites/${id}`) {
+      await db.q("delete from sites where id = $1", [id]);
+      return json({ ok: true });
+    }
+
+    if (id && method === "POST" && path === `/sites/${id}/check`) {
+      const [site] = await db.q(`select ${SITE_COLS} from sites where id = $1`, [id]);
+      if (!site) return json({ error: "사이트를 찾을 수 없습니다." }, 404);
+      const check = await checkSite(site);
+      return json({ check, telegram: await flushTelegram() });
+    }
+
+    if (method === "POST" && path === "/run") return json(await runAll());
+    if (method === "POST" && path === "/digest") return json(await sendDigest());
+
+    if (method === "POST" && path === "/posts/read") {
+      if (Array.isArray(body.ids)) await db.q("update posts set read = true where id in (select (jsonb_array_elements_text($1::jsonb))::int)", [JSON.stringify(body.ids.map(Number).filter(Number.isInteger))]);
+      else await db.q("update posts set read = true where not read");
+      return json({ ok: true });
+    }
+
+    if (method === "POST" && path === "/test/telegram") {
+      if (!telegramReady(env)) throw new UserError("텔레그램 봇 정보가 서버에 설정되지 않았습니다.");
+      await sendTelegram(env, fetchImpl, "공지 알리미 시험 메시지입니다. 새 글이 올라오면 여기로 알려 드립니다.").catch((e) => { throw new UserError(e.message); });
+      return json({ ok: true });
+    }
+    if (method === "POST" && path === "/test/kakao") {
+      await kakaoSend("공지 알리미 시험 메시지입니다. 매일 저녁 새 글 요약을 여기로 보내 드립니다.").catch((e) => { throw new UserError(e.message); });
+      return json({ ok: true });
+    }
+
+    if (method === "POST" && path === "/kakao/start") {
+      if (!env.KAKAO_REST_KEY) throw new UserError("카카오 앱 키가 서버에 설정되지 않았습니다.");
+      const state = crypto.randomUUID();
+      await setSetting("kakao_state", { state, exp: Date.now() + 10 * 60000 });
+      return json({ url: kakaoAuthUrl(env, state) });
+    }
+    if (method === "DELETE" && path === "/kakao") {
+      await db.q("delete from settings where key = 'kakao'");
+      return json({ ok: true });
+    }
+    return json({ error: "없는 주소입니다." }, 404);
+  }
+
+  // 카카오 로그인 화면에서 돌아오는 주소. 브라우저가 직접 여는 주소라 비밀번호 대신 1회용 state로 확인한다.
+  async function kakaoCallback(url) {
+    const saved = await getSetting("kakao_state");
+    await db.q("delete from settings where key = 'kakao_state'");
+    const text = (msg, status = 400) => new Response(msg, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+    if (!saved || saved.exp < Date.now() || !(await same(saved.state, url.searchParams.get("state")))) return text("연결 요청이 만료되었습니다. 공지 알리미에서 다시 시도해 주세요.");
+    const code = url.searchParams.get("code");
+    if (!code) return text("카카오 로그인이 취소되었습니다.");
+    try {
+      await setSetting("kakao", await kakaoExchange(env, fetchImpl, code));
+    } catch (e) {
+      console.error(e);
+      return text("카카오톡 연결에 실패했습니다. 앱 키와 Redirect URI 설정을 확인해 주세요.", 502);
+    }
+    return new Response(null, { status: 302, headers: { location: `${webUrl}#settings` } });
+  }
+
+  async function handler(req) {
+    try {
+      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+      const url = new URL(req.url);
+      // 브라우저는 다른 사이트에서 온 요청에 Origin 을 붙인다. 허용한 주소가 아니면 처리하지 않는다.
+      const origin = req.headers.get("origin");
+      if (origin && !origins.has(origin) && origin !== url.origin) return json({ error: "허용되지 않은 곳에서 온 요청입니다." }, 403);
+      const path = url.pathname.replace(/^.*?\/api(?=\/|$)/, "").replace(/\/$/, "") || "/";
+      if (req.method === "GET" && path === "/kakao/callback") return await kakaoCallback(url);
+
+      // 기본은 로그인 없이 쓴다. 서버에 APP_PASSWORD를 넣었을 때만 비밀번호를 확인한다.
+      const cronOk = ["/run", "/digest"].includes(path) && await same(req.headers.get("x-cron-key"), env.CRON_SECRET);
+      if (env.APP_PASSWORD && !cronOk && !(await same(req.headers.get("x-app-key"), env.APP_PASSWORD))) {
+        await sleep(600); // 비밀번호를 빠르게 여러 번 대입하지 못하게 늦춘다
+        return json({ error: "비밀번호가 맞지 않습니다." }, 401);
+      }
+      return await route(req, path);
+    } catch (e) {
+      if (e instanceof UserError) return json({ error: e.message }, 400);
+      console.error(e);
+      return json({ error: "서버에서 오류가 발생했습니다." }, 500);
+    }
+  }
+
+  return async (req) => {
+    const res = await handler(req);
+    const origin = req.headers.get("origin");
+    if (origin && origins.has(origin) && res.status !== 302) res.headers.set("access-control-allow-origin", origin);
+    return res;
+  };
+}
