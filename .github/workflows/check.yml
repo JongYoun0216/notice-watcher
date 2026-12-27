@@ -1,7 +1,9 @@
-name: 새 글 확인
+name: 새 글 확인 (보조)
+# 주 실행은 Supabase 의 예약 기능(pg_cron)이 매시 7분에 한다. supabase/functions/api/index.ts 참고.
+# GitHub 예약 실행은 자주 건너뛰어져서, 여기서는 6시간마다 한 번 보조로만 돌린다.
 on:
   schedule:
-    - cron: "7 * * * *"   # 매시 7분. GitHub 사정으로 몇 분에서 수십 분 늦을 수 있다
+    - cron: "37 */6 * * *"
   workflow_dispatch:
 concurrency: check
 jobs:

@@ -8,7 +8,7 @@
 |---|---|
 | `web/` | 웹 화면. React + TypeScript + Tailwind, shadcn 구조(`src/components/ui`). GitHub Pages에 올린다 |
 | `supabase/functions/api/` | 서버 함수: 사이트 등록, 글 수집, 알림 전송. DB 구조(`lib/schema.js`)는 켜질 때 스스로 만든다 |
-| `.github/workflows/check.yml` | 한 시간마다 서버 함수를 불러 새 글 확인 |
+| `.github/workflows/check.yml` | 6시간마다 보조로 새 글 확인. 매시간 확인은 Supabase의 예약 기능(pg_cron)이 한다 |
 | `dev/` | 내 PC에서 시험하는 도구 |
 
 ## 내 PC에서 시험
