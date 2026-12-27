@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { BarChartIcon, CircleArrowUpRight02Icon, DatabaseIcon, InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { BarChartIcon, CircleArrowUpRight02Icon, DatabaseIcon, InformationCircleIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { motion } from "motion/react";
-import { Button } from "@/components/ui/button";
+import { Button, inputClass } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
-import { ago, type AppState, type Post, type Site } from "@/lib/api";
+import { ago, api, type AppState, type Post, type Site } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import { PostList } from "./post-list";
 
 interface FeedProps {
@@ -30,9 +31,42 @@ export function Feed({ data, site, busy, onOpen, onReadAll, onCheck }: FeedProps
   const [unreadOnly, setUnreadOnly] = useState(false);
   const [showFiltered, setShowFiltered] = useState(false);
   const [page, setPage] = useState(1);
+  const [query, setQuery] = useState("");
+  // 검색 결과. null 이면 검색하지 않는 상태
+  const [found, setFound] = useState<Post[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState("");
+  const [opened, setOpened] = useState<Set<number>>(new Set());
+  const latest = useRef(0);
+
+  // 입력이 잠깐 멈추면 서버에 모아 둔 모든 글에서 찾는다. 늦게 도착한 예전 응답은 버린다.
+  useEffect(() => {
+    const q = query.trim();
+    const mine = ++latest.current;
+    setSearchError("");
+    if (!q) { setFound(null); setSearching(false); return; }
+    setSearching(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const r = await api<{ posts: Post[] }>("/search", "POST", { q, siteId: site?.id });
+        if (mine === latest.current) setFound(r.posts);
+      } catch (e) {
+        if (mine === latest.current) { setFound([]); setSearchError((e as Error).message); }
+      } finally {
+        if (mine === latest.current) setSearching(false);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [query, site?.id]);
 
   const scope = data.posts.filter((p) => !site || p.site_id === site.id);
-  const shown = scope.filter((p) => (showFiltered || p.matched) && (!unreadOnly || !p.read));
+  // 검색 결과에는 방금 읽은 표시를 덧입히고, 필터로 걸러진 글도 함께 보여 준다
+  const readIds = new Set(data.posts.filter((p) => p.read).map((p) => p.id));
+  const results = found?.map((p) => (p.read || readIds.has(p.id) || opened.has(p.id) ? { ...p, read: true } : p));
+  const shown = results
+    ? results.filter((p) => !unreadOnly || !p.read)
+    : scope.filter((p) => (showFiltered || p.matched) && (!unreadOnly || !p.read));
+  const open = (p: Post) => { setOpened((old) => new Set(old).add(p.id)); onOpen(p); };
   // 글이 줄어 지금 쪽이 없어지면 마지막 쪽을 보여 준다
   const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
   const current = Math.min(page, pages);
@@ -92,9 +126,26 @@ export function Feed({ data, site, busy, onOpen, onReadAll, onCheck }: FeedProps
         </p>
       )}
 
+      <div className="relative">
+        <HugeiconsIcon icon={Search01Icon} size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/70" />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => { setQuery(e.target.value); setPage(1); }}
+          placeholder={site ? `${site.name}에서 공지 찾기` : "모든 사이트에서 공지 찾기"}
+          aria-label="공지 검색"
+          className={cn(inputClass, "h-11 pl-9")}
+        />
+      </div>
+      {found && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {searchError || (searching ? "찾는 중" : found.length >= 200 ? "검색 결과가 200개를 넘어 최근 200개만 보여 줍니다." : `검색 결과 ${found.length}개`)}
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <Toggle checked={unreadOnly} onChange={(v) => { setUnreadOnly(v); setPage(1); }}>안 읽은 글만</Toggle>
-        <Toggle checked={showFiltered} onChange={(v) => { setShowFiltered(v); setPage(1); }}>필터로 걸러진 글 포함</Toggle>
+        {!found && <Toggle checked={showFiltered} onChange={(v) => { setShowFiltered(v); setPage(1); }}>필터로 걸러진 글 포함</Toggle>}
         <div className="ml-auto flex gap-2">
           <Button size="sm" disabled={busy === checkKey || !data.sites.length} onClick={() => onCheck(site)}>
             {busy === checkKey ? "확인 중" : "지금 확인"}
@@ -108,8 +159,8 @@ export function Feed({ data, site, busy, onOpen, onReadAll, onCheck }: FeedProps
       <PostList
         posts={pagePosts}
         names={names}
-        onOpen={onOpen}
-        empty={data.sites.length ? "보여 줄 글이 없습니다." : "사이트 관리에서 게시판 주소를 먼저 추가하세요."}
+        onOpen={open}
+        empty={found ? (searching ? "찾는 중" : `"${query.trim()}"이(가) 들어간 글이 없습니다.`) : data.sites.length ? "보여 줄 글이 없습니다." : "사이트 관리에서 게시판 주소를 먼저 추가하세요."}
       />
       <Pagination page={current} pages={pages} onChange={goTo} />
       {pages > 1 && (

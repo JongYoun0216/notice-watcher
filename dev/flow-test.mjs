@@ -79,6 +79,19 @@ st = (await call("/api/state")).data;
 ok("오류 3번째에 한 번만 경고", box.filter((m) => m.text?.includes("수집 오류")).length === 1 && st.sites[1].fail_count === 4, st.sites[1].last_error);
 ok("다른 사이트는 계속 정상", r.data.results[0].ok && r.data.results[2].ok);
 
+// 검색
+const find = async (q, siteId) => (await call("/api/search", "POST", { q, siteId })).data.posts;
+const all = (await call("/api/state")).data.posts;
+const word = all.find((p) => p.site_id === 1).title.split(/\s+/).find((w) => w.length >= 3);
+let hits = await find(word);
+ok("검색: 단어가 든 글만 나옴", hits.length > 0 && hits.every((p) => (p.title + (p.org ?? "") + p.tags.join()).toLowerCase().includes(word.toLowerCase())), `"${word}" ${hits.length}개`);
+ok("검색: 사이트로 좁히기", (await find(word, 1)).every((p) => p.site_id === 1) && (await find(word, 3)).every((p) => p.site_id === 3));
+ok("검색: 대소문자 구분 없음", (await find("ai")).length === (await find("AI")).length && (await find("AI")).length > 0);
+ok("검색: 두 단어는 모두 들어 있어야 함", (await find("AI 없는단어zzz")).length === 0);
+ok("검색: 걸러진 글도 찾음", (await find("AI")).length >= all.filter((p) => p.matched && /ai/i.test(p.title)).length);
+ok("검색: % 와 _ 는 글자 그대로", (await find("%")).every((p) => (p.title + (p.org ?? "")).includes("%")) && (await find("___")).every((p) => p.title.includes("___")));
+ok("검색: 빈 검색어", (await find("   ")).length === 0);
+
 // 필터 수정
 await call("/api/sites/3", "PATCH", { include: "", exclude: "" });
 st = (await call("/api/state")).data;

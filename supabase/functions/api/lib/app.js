@@ -141,7 +141,8 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
     let digest = null;
     if (kst.getUTCHours() >= 20 && (await getSetting("digest_day")) !== today) {
       digest = await sendDigest();
-      if (!digest.error) await setSetting("digest_day", today);
+      // 카카오톡이 연결되지 않아 건너뛴 날은 표시하지 않는다. 그날 저녁에 연결하면 바로 요약이 나가야 한다.
+      if (!digest.error && !digest.skipped) await setSetting("digest_day", today);
     }
     return { results, telegram, digest };
   }
@@ -226,6 +227,22 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
 
     if (method === "POST" && path === "/run") return json(await runAll());
     if (method === "POST" && path === "/digest") return json(await sendDigest());
+
+    // 모아 둔 모든 글에서 찾는다. 띄어 쓴 단어는 모두 들어 있어야 하고, 제목·기관·분류를 본다.
+    if (method === "POST" && path === "/search") {
+      const terms = String(body.q ?? "").toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6).map((w) => w.slice(0, 40).replace(/[\\%_]/g, "\\$&"));
+      if (!terms.length) return json({ posts: [] });
+      const siteId = Number.isInteger(body.siteId) ? body.siteId : null;
+      const posts = await db.q(
+        `select ${POST_COLS} from posts p
+         where ($1::int is null or p.site_id = $1::int)
+           and not exists (
+             select 1 from jsonb_array_elements_text($2::text::jsonb) as w(term)
+             where lower(p.title || ' ' || coalesce(p.org, '') || ' ' || p.tags::text) not like '%' || w.term || '%')
+         order by p.found_at desc, p.id limit 200`,
+        [siteId, JSON.stringify(terms)]);
+      return json({ posts });
+    }
 
     if (method === "POST" && path === "/posts/read") {
       if (Array.isArray(body.ids)) await db.q("update posts set read = true where id in (select (jsonb_array_elements_text($1::text::jsonb))::int)", [JSON.stringify(body.ids.map(Number).filter(Number.isInteger))]);
