@@ -48,6 +48,8 @@ export function matches(site, item) {
 // JSON 값은 문자열로 만들어 $n::text::jsonb 로 넘긴다. $n::jsonb 로 쓰면 연결 라이브러리가 한 번 더 문자열로 감싸 저장한다.
 const SITE_COLS = "id, url, name, rule, include, exclude, method, created_at, last_checked_at, last_ok_at, last_error, fail_count, last_count";
 const POST_COLS = "p.id, p.site_id, p.title, p.url, p.date::text as date, p.tags, p.org, p.deadline::text as deadline, p.found_at, p.is_new, p.matched, p.read";
+// 카카오톡 하루 요약을 보내기 시작하는 한국 시각(시)
+const DIGEST_HOUR = 16;
 
 export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }) {
   const webUrl = env.WEB_URL || "https://example.com";
@@ -135,13 +137,13 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
       }
     }
     const telegram = await flushTelegram();
-    // 한국 시각 20시 이후 첫 실행에서 하루 요약을 보낸다
+    // 한국 시각 16시 이후 첫 실행에서 하루 요약을 보낸다
     const kst = new Date(now().getTime() + 9 * 3600e3);
     const today = kst.toISOString().slice(0, 10);
     let digest = null;
-    if (kst.getUTCHours() >= 20 && (await getSetting("digest_day")) !== today) {
+    if (kst.getUTCHours() >= DIGEST_HOUR && (await getSetting("digest_day")) !== today) {
       digest = await sendDigest();
-      // 카카오톡이 연결되지 않아 건너뛴 날은 표시하지 않는다. 그날 저녁에 연결하면 바로 요약이 나가야 한다.
+      // 카카오톡이 연결되지 않아 건너뛴 날은 표시하지 않는다. 그날 늦게 연결하면 바로 요약이 나가야 한다.
       if (!digest.error && !digest.skipped) await setSetting("digest_day", today);
     }
     return { results, telegram, digest };
@@ -256,7 +258,7 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
       return json({ ok: true });
     }
     if (method === "POST" && path === "/test/kakao") {
-      await kakaoSend("공지 알리미 시험 메시지입니다. 매일 저녁 새 글 요약을 여기로 보내 드립니다.").catch((e) => { throw new UserError(e.message); });
+      await kakaoSend("공지 알리미 시험 메시지입니다. 매일 오후 4시 이후 새 글 요약을 여기로 보내 드립니다.").catch((e) => { throw new UserError(e.message); });
       return json({ ok: true });
     }
 

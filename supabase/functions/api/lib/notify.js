@@ -35,7 +35,7 @@ export function telegramMessages(posts, perSite = 10) {
 
 // 카카오톡 기본 텍스트 메시지는 200자까지라 제목을 줄여 담고 나머지는 개수로 알린다.
 export function kakaoDigestText(posts) {
-  const head = `오늘 새 글 ${posts.length}개`;
+  const head = `새 글 ${posts.length}개`;
   const lines = [];
   for (const [i, p] of posts.entries()) {
     const rest = posts.length - i - 1;

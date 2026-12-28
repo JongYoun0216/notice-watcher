@@ -50,7 +50,7 @@ ok("필터에 안 맞는 링커리어 글은 알림 제외", li.length === 6 && 
 r = await call("/api/run", "POST", null, cron);
 ok("다시 실행해도 중복 알림 없음", (await outbox()).length === 1);
 
-// 카카오 연결과 저녁 요약
+// 카카오 연결과 하루 요약
 ok("연결 전에는 요약 건너뜀", (await call("/api/digest", "POST", null, cron)).data.skipped);
 const start = await call("/api/kakao/start", "POST");
 const state = new URL(start.data.url).searchParams.get("state");
@@ -60,13 +60,13 @@ const s2 = new URL((await call("/api/kakao/start", "POST")).data.url);
 ok("인가 주소", s2.origin + s2.pathname === "https://kauth.kakao.com/oauth/authorize" && s2.searchParams.get("scope") === "talk_message" && s2.searchParams.get("redirect_uri") === B + "/api/kakao/callback");
 const cb = await call(`/api/kakao/callback?code=abc&state=${s2.searchParams.get("state")}`);
 ok("연결 후 화면으로 돌아옴", cb.status === 302 && cb.location === B + "/#settings", cb.location);
-await fetch(B + "/dev/clock", { method: "POST", body: "2026-12-27T10:59:00Z" }); // 한국 19:59
-ok("20시 전에는 요약 없음", (await call("/api/run", "POST", null, cron)).data.digest === null);
-await fetch(B + "/dev/clock", { method: "POST", body: "2026-12-27T11:07:00Z" }); // 한국 20:07
+await fetch(B + "/dev/clock", { method: "POST", body: "2026-12-27T06:59:00Z" }); // 한국 15:59
+ok("16시 전에는 요약 없음", (await call("/api/run", "POST", null, cron)).data.digest === null);
+await fetch(B + "/dev/clock", { method: "POST", body: "2026-12-27T07:07:00Z" }); // 한국 16:07
 r = await call("/api/run", "POST", null, cron);
 box = await outbox();
 const k = box.filter((m) => m.to === "kakao");
-ok("20시 이후 카카오 요약 1통", k.length === 1 && r.data.digest.sent > 0 && k[0].text.length <= 200, `${k[0]?.text.length}자`);
+ok("16시 이후 카카오 요약 1통", k.length === 1 && r.data.digest.sent > 0 && k[0].text.length <= 200, `${k[0]?.text.length}자`);
 console.log(k[0]?.text, "\n ", JSON.stringify(k[0]?.link), k[0]?.button_title);
 await call("/api/run", "POST", null, cron);
 ok("같은 날 요약은 한 번만", (await outbox()).filter((m) => m.to === "kakao").length === 1);

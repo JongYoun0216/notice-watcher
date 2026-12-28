@@ -52,7 +52,7 @@ export function Alerts({ data, busy, run, refresh, notify, onCheckAll, onLogout 
             {k.connected && <HugeiconsIcon icon={Tick01Icon} size={14} className="ml-auto text-emerald-500" />}
           </div>
           <div className="flex flex-col gap-1">
-            <span className="text-xs leading-snug text-foreground/80">매일 저녁 8시 이후 하루 요약</span>
+            <span className="text-xs leading-snug text-foreground/80">매일 오후 4시 이후 하루 요약</span>
             <span className="text-xs leading-snug text-muted-foreground">{kakaoStatus}</span>
           </div>
           <div className="mt-auto flex flex-wrap gap-2">
