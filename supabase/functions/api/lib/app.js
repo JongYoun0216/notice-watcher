@@ -60,13 +60,57 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
 
   async function load(url, rule) {
     const page = await fetchPage(url);
-    return extract(page.text, page.url, rule ?? {});
+    const found = extract(page.text, page.url, rule ?? {});
+    if (found.linkless) {
+      // 카드 자료에는 글 번호만 있고 주소가 없다. 한 번 찾아 둔 주소 틀을 쓰고, 없으면 지금 찾는다. 끝내 못 찾으면 목록 주소로 연결한다.
+      found.link = linkTemplate(rule?.link, page.url) ?? await findLink(found.items, page.url) ?? "-";
+      for (const i of found.items) i.url ??= found.link === "-" ? page.url : found.link.replace("{id}", encodeURIComponent(i.key));
+    }
+    return found;
+  }
+
+  // 저장해 둔 주소 틀은 같은 사이트의 http(s) 주소일 때만 쓴다
+  function linkTemplate(link, pageUrl) {
+    if (link === "-") return "-";
+    try { return link?.includes("{id}") && new URL(link.replace("{id}", "1")).origin === new URL(pageUrl).origin ? link : null; } catch { return null; }
+  }
+
+  // 목록 주소의 경로에 글 번호를 붙여 보며 상세 페이지를 찾는다. 열린 페이지에 그 글 제목이 있어야 맞는 주소로 본다.
+  async function findLink(items, pageUrl) {
+    const u = new URL(pageUrl);
+    const parts = u.pathname.split("/").filter(Boolean);
+    const bases = [];
+    for (let n = parts.length; n >= 1; n--) {
+      const head = parts.slice(0, n);
+      bases.push(head.join("/"));
+      if (/[^s]s$/.test(head[n - 1])) bases.push([...head.slice(0, -1), head[n - 1].slice(0, -1)].join("/"));
+    }
+    const squash = (t) => t.replace(/\s+/g, "");
+    for (const base of [...new Set(bases)].slice(0, 5)) {
+      for (const item of items.slice(0, 2)) {
+        // 제목에서 특수문자가 없는 가장 긴 토막을 골라 비교한다 (특수문자는 페이지 안에서 다르게 적힐 수 있다)
+        const piece = squash((item.title.match(/[가-힣A-Za-z0-9 ]{6,}/g) ?? []).sort((a, b) => b.length - a.length)[0] ?? "");
+        if (piece.length < 5) continue;
+        const tpl = `${u.origin}/${base}/{id}`;
+        try {
+          const page = await fetchPage(tpl.replace("{id}", encodeURIComponent(item.key)), { timeout: 8000 });
+          if (new URL(page.url).pathname !== u.pathname && squash(page.text).includes(piece)) return tpl;
+        } catch { /* 없는 주소면 다음 후보로 */ }
+        break;
+      }
+    }
+    return null;
   }
 
   async function checkSite(site) {
     try {
       const found = await load(site.url, site.rule);
-      if (!found.items.length) throw new UserError("글 목록을 찾지 못했습니다. 사이트 구조가 바뀌었을 수 있습니다.");
+      if (!found.items.length && !found.emptyOk) throw new UserError("글 목록을 찾지 못했습니다. 사이트 구조가 바뀌었을 수 있습니다.");
+      // 카드 자료로 읽은 사이트는 어떤 묶음을 읽었는지와 상세 주소 틀을 기억해 둔다. 글이 한두 개로 줄어도 같은 묶음을 읽고, 주소를 매번 다시 찾지 않는다.
+      if (found.method === "카드 자료" && found.pattern && (site.rule?.pattern !== found.pattern || (found.link && site.rule?.link !== found.link))) {
+        site.rule = { ...site.rule, pattern: found.pattern, ...(found.link ? { link: found.link } : {}) };
+        await db.q("update sites set rule = $2::text::jsonb where id = $1", [site.id, JSON.stringify(site.rule)]);
+      }
       const first = !site.last_ok_at;
       const rows = found.items.map((i) => ({ ...i, matched: matches(site, i) }));
       const added = await db.q(

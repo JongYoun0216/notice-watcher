@@ -1,5 +1,6 @@
 // 페이지에서 게시글 목록을 찾아낸다.
 // 결과: { method, items: [{ key, title, url, date, tags, org, deadline }], candidates }
+// 카드 자료에서 읽은 글은 url 이 비어 있을 수 있다(linkless). 그때는 app.js 가 상세 주소를 찾아 채운다.
 import * as cheerio from "cheerio";
 
 const clean = (s) => (s ?? "").replace(/\s+/g, " ").trim();
@@ -164,12 +165,126 @@ function generic($, pageUrl, rule) {
     const length = items.reduce((s, i) => s + Math.min(i.title.length, 40), 0) / (items.length || 1);
     found.push({ pattern, items: uniq(items), score: Math.min(items.length, 20) + dated * 40 + length });
   }
-  found.sort((a, b) => b.score - a.score);
-  const pick = rule?.pattern ? found.find((f) => f.pattern === rule.pattern) : found[0];
+  return found.sort((a, b) => b.score - a.score);
+}
+
+// 링크 묶음과 카드 자료 묶음을 함께 놓고 가장 게시판다운 것을 고른다. 점수가 같으면 실제 링크가 있는 쪽을 쓴다.
+function auto($, html, pageUrl, rule) {
+  const data = rule?.selector ? { found: [], emptyOk: false } : cards(html, pageUrl, rule);
+  const links = generic($, pageUrl, rule);
+  const all = [...links.map((f) => ({ ...f, method: "자동 인식" })), ...data.found.map((f) => ({ ...f, method: "카드 자료" }))]
+    .sort((a, b) => b.score - a.score);
+  const pick = rule?.pattern ? all.find((f) => f.pattern === rule.pattern) : all[0];
+  const isData = pick ? pick.method === "카드 자료" : Boolean(rule?.pattern?.startsWith("data:"));
   return {
-    method: "자동 인식", items: pick?.items ?? [], pattern: pick?.pattern ?? null,
-    candidates: found.slice(0, 4).map((f) => ({ pattern: f.pattern, count: f.items.length, sample: f.items.slice(0, 2).map((i) => i.title) })),
+    method: isData ? "카드 자료" : "자동 인식", items: pick?.items ?? [], pattern: pick?.pattern ?? null,
+    // 주소가 자료에 없으면 글 번호로 상세 주소를 찾아야 한다 (app.js 의 resolveLinks)
+    linkless: isData && (pick?.items ?? []).some((i) => !i.url), emptyOk: isData && !pick && data.emptyOk,
+    candidates: all.slice(0, 4).map((f) => ({ pattern: f.pattern, count: f.items.length, sample: f.items.slice(0, 2).map((i) => i.title) })),
   };
+}
+
+/* 카드형 목록: 화면에는 링크가 없고, 페이지 안에 들어 있는 자료(JSON)로 카드를 그리는 사이트 */
+const TITLE_KEYS = [/^(title|subject|headline)$/i, /title|subject/i, /^name$/i];
+const ID_KEYS = [/^(id|_id|uid|idx|seq|no|num|slug)$/i, /(^|_)(id|idx|seq|no|uid)$/i, /[a-z](Id|Idx|Seq|No)$/];
+const AD = /^(ad|ads|advert\w*|sponsor\w*|banner|promotion|promoted)$/i;
+const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
+const pickKey = (o, tests, ok) => { for (const t of tests) for (const k of Object.keys(o)) if (t.test(k) && ok(o[k])) return k; return null; };
+const isTitle = (v) => typeof v === "string" && clean(v).length >= 4 && clean(v).length <= 300;
+const isId = (v) => (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && /^[\w.\-]{1,80}$/.test(v));
+
+function jsonRoots(html) {
+  const roots = [];
+  const tryParse = (t) => { try { roots.push(JSON.parse(t)); } catch { /* JSON이 아니면 넘어간다 */ } };
+  // Next.js(App Router): self.__next_f.push([1,"..."]) 조각을 이어 붙이면 한 줄에 자료 하나씩 들어 있다
+  let flight = "";
+  for (const m of html.matchAll(/self\.__next_f\.push\((\[[\s\S]*?\])\)\s*<\/script>/g)) {
+    try { const a = JSON.parse(m[1]); if (typeof a[1] === "string") flight += a[1]; } catch { /* 넘어간다 */ }
+  }
+  for (const line of flight.split("\n")) {
+    const m = /^[0-9a-f]+:(?:[A-Z]+)?([\[{][\s\S]*)$/.exec(line);
+    if (m) tryParse(m[1]);
+  }
+  for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
+    const body = m[2].trim();
+    if (/type=["']application\/(ld\+)?json["']|id=["']__NEXT_DATA__["']/i.test(m[1])) tryParse(body);
+    else {
+      // window.__INITIAL_STATE__ = {...}; 처럼 통째로 넣어 둔 자료
+      const w = /^(?:window\.|self\.|var |let |const )[\w$.]+\s*=\s*([\[{][\s\S]*[\]}])\s*;?\s*$/.exec(body);
+      if (w) tryParse(w[1]);
+    }
+  }
+  return roots;
+}
+
+function jsonDate(v) {
+  if (typeof v === "number" && v > 1e9) v = new Date(v < 1e11 ? v * 1000 : v).toISOString();
+  if (typeof v !== "string") return null;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(v)) { const d = new Date(v); return isNaN(d) ? null : new Date(+d + 9 * 3600e3).toISOString().slice(0, 10); }
+  return findDate(v);
+}
+
+function cardItem(o, pageUrl) {
+  const tk = pickKey(o, TITLE_KEYS, isTitle), ik = pickKey(o, ID_KEYS, isId);
+  if (!tk || !ik) return null;
+  if (o.is_ad === true || o.isAd === true || o.ad === true) return { ad: true };
+  const first = (re, map) => { for (const k of Object.keys(o)) if (re.test(k)) { const v = map(o[k]); if (v) return v; } return null; };
+  const link = first(/^(url|link|href|permalink|path|(detail|page|web|post|view)_?(url|link|path))$/i, (v) =>
+    typeof v === "string" && !/\.(jpe?g|png|gif|webp|svg|pdf)(\?|$)/i.test(v) ? httpUrl(v, pageUrl)?.href : null);
+  let deadline = first(/(dead|due|close|expire|finish|end).*(at|date|dt|time|day|line)$|^deadline$/i, jsonDate);
+  if (!deadline) {
+    const d = first(/^d_?day$/i, (v) => typeof v === "string" && /^D\s*-\s*(\d+|day)$/i.test(v.trim()) ? v : null);
+    if (d) deadline = new Date(Date.now() + 9 * 3600e3 + (parseInt(d.replace(/\D/g, "")) || 0) * 864e5).toISOString().slice(0, 10);
+  }
+  const tags = [];
+  for (const k of Object.keys(o)) {
+    if (/^(tags?|categor(y|ies)|keywords?|types?|fields?)$/i.test(k)) {
+      for (const t of [o[k]].flat()) {
+        const name = typeof t === "string" ? t : isObj(t) ? t.name ?? t.title ?? t.label : null;
+        if (typeof name === "string" && clean(name) && clean(name).length <= 20) tags.push(clean(name));
+      }
+    }
+  }
+  return {
+    shape: tk, key: String(o[ik]), title: clean(o[tk]), url: link,
+    date: first(/(creat|publish|post|regist|writ|upload|open).*(at|date|dt|time)$|^(date|datetime|reg_?d(ate|t))$/i, jsonDate),
+    deadline, tags: [...new Set(tags)].slice(0, 5),
+    org: first(/^(organi[sz]ation|organizer|org|company|host|agency|institution)(_?name)?$/i, (v) => typeof v === "string" ? clean(v).slice(0, 60) : null),
+  };
+}
+
+function cards(html, pageUrl, rule) {
+  const lists = new Map(), empties = new Set();
+  let budget = 200000;
+  const walk = (v, path, depth) => {
+    if (depth > 14 || budget-- < 0) return;
+    if (isObj(v)) { for (const k of Object.keys(v)) if (v[k] && typeof v[k] === "object") walk(v[k], path ? path + "." + k : k, depth + 1); return; }
+    if (!Array.isArray(v)) return;
+    empties.add(path); // 글이 하나도 없거나 광고만 남은 날에도 목록 자리가 그대로 있는지 알 수 있게 적어 둔다
+    for (const e of v) {
+      if (!isObj(e)) { if (Array.isArray(e)) walk(e, path, depth + 1); continue; }
+      // 카드가 { type: "post", data: {...} } 처럼 한 겹 싸여 있는 경우도 본다
+      let item = cardItem(e, pageUrl), wrap = "";
+      if (!item) for (const k of Object.keys(e)) { if (isObj(e[k]) && (item = cardItem(e[k], pageUrl))) { wrap = k; break; } }
+      if (item && !item.ad && !Object.keys(e).some((k) => /^(type|kind)$/i.test(k) && typeof e[k] === "string" && AD.test(e[k]))) {
+        const sig = "data:" + path + "|" + (wrap ? wrap + "." : "") + item.shape;
+        (lists.get(sig) ?? lists.set(sig, []).get(sig)).push(item);
+      }
+      walk(e, path, depth + 1);
+    }
+  };
+  for (const root of jsonRoots(html)) walk(root, "", 0);
+  const found = [...lists].map(([pattern, raw]) => {
+    const items = uniq(raw.map(({ shape, ...i }) => i));
+    const n = items.length || 1;
+    const dated = items.filter((i) => i.date || i.deadline).length / n;
+    const length = items.reduce((s, i) => s + Math.min(i.title.length, 40), 0) / n;
+    // 제목 칸이 name 뿐인 묶음은 분류·메뉴 목록인 경우가 많아 점수를 낮춘다
+    return { pattern, items, length, score: Math.min(items.length, 20) + dated * 40 + length - (pattern.endsWith("name") ? 30 : 0) };
+  }).filter((f) => f.pattern === rule?.pattern || (f.items.length >= 3 && !(f.pattern.endsWith("name") && f.length < 10)))
+    .sort((a, b) => b.score - a.score);
+  const emptyOk = Boolean(rule?.pattern?.startsWith("data:") && empties.has(rule.pattern.slice(5).split("|")[0]));
+  return { found, emptyOk };
 }
 
 export function extract(text, pageUrl, rule = {}) {
@@ -182,6 +297,6 @@ export function extract(text, pageUrl, rule = {}) {
   }
   const $ = cheerio.load(text);
   const feedLink = $('link[type="application/rss+xml"], link[type="application/atom+xml"]').first().attr("href");
-  const r = (!custom && (aicoss($, pageUrl) ?? kboard($, pageUrl))) || generic($, pageUrl, rule);
+  const r = (!custom && (aicoss($, pageUrl) ?? kboard($, pageUrl))) || auto($, text, pageUrl, rule);
   return { ...r, pageTitle: clean($("title").first().text()).slice(0, 80), feed: feedLink ? httpUrl(feedLink, pageUrl)?.href ?? null : null };
 }
