@@ -1,6 +1,6 @@
 // 요청 처리: 사이트 등록, 새 글 확인, 알림 전송
 import { fetchPage, robotsStatus, checkUrl, UserError } from "./fetcher.js";
-import { extract, isLinkareer, LINKAREER_INTERESTS } from "./extract.js";
+import { extract, isLinkareer, LINKAREER_INTERESTS, isAllforyoung, tagOptions } from "./extract.js";
 import { telegramReady, sendTelegram, telegramMessages, kakaoDigestText, kakaoAuthUrl, kakaoExchange, sendKakao } from "./notify.js";
 
 const CORS = {
@@ -21,7 +21,7 @@ async function same(a, b) {
   return diff === 0;
 }
 
-// 링커리어 주소는 최신순으로 맞추고, 고른 관심 분야를 주소에 넣는다.
+// 링커리어 주소는 최신순으로 맞추고, 고른 관심 분야를 주소에 넣는다. 요즘것들은 고른 분류를 tags 로 넣는다.
 export function normalizeUrl(raw, interests) {
   const url = checkUrl(String(raw ?? "").trim());
   url.hash = "";
@@ -35,7 +35,21 @@ export function normalizeUrl(raw, interests) {
       for (const id of interests) if (LINKAREER_INTERESTS[id]) url.searchParams.append("filterBy_interestIDs", String(id));
     }
   }
+  if (isAllforyoung(url.href)) {
+    url.searchParams.delete("page");
+    const tags = (Array.isArray(interests) ? interests : url.searchParams.getAll("tags")).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 1e6);
+    url.searchParams.delete("tags");
+    for (const id of [...new Set(tags)].slice(0, 6)) url.searchParams.append("tags", String(id));
+  }
   return url.href;
+}
+
+// 한 번 확인할 때 읽을 주소들. 요즘것들에서 분류를 여러 개 골랐으면 분류마다 하나씩이다.
+export function pagesFor(href) {
+  const url = new URL(href);
+  const tags = isAllforyoung(href) ? url.searchParams.getAll("tags") : [];
+  if (tags.length < 2) return [href];
+  return tags.map((t) => { const u = new URL(href); u.searchParams.delete("tags"); u.searchParams.set("tags", t); return u.href; });
 }
 
 export function matches(site, item) {
@@ -59,8 +73,23 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
   const setSetting = (key, value) => db.q("insert into settings(key, value) values ($1, $2::text::jsonb) on conflict (key) do update set value = excluded.value", [key, JSON.stringify(value)]);
 
   async function load(url, rule) {
-    const page = await fetchPage(url);
-    const found = extract(page.text, page.url, rule ?? {});
+    const pages = [];
+    for (const p of pagesFor(url)) pages.push(await fetchPage(p));
+    const page = pages[0];
+    let results = pages.map((p) => extract(p.text, p.url, rule ?? {}));
+    // 글이 한두 개뿐인 분류도 같은 묶음으로 읽도록, 다른 분류에서 찾은 묶음을 알려 주고 다시 읽는다
+    const known = results.find((r) => r.items.length);
+    if (pages.length > 1 && known?.pattern && !rule?.pattern) results = pages.map((p) => extract(p.text, p.url, { ...rule, pattern: known.pattern }));
+    const found = { ...(results.find((r) => r.items.length) ?? results[0]) };
+    if (pages.length > 1) {
+      const seen = new Map();
+      for (const i of results.flatMap((r) => r.items)) if (!seen.has(i.key)) seen.set(i.key, i);
+      found.items = [...seen.values()];
+      // 번호가 큰 글이 최신이다
+      if (found.items.every((i) => /^\d+$/.test(i.key))) found.items.sort((a, b) => b.key - a.key);
+      found.emptyOk = !found.items.length && results.every((r) => r.emptyOk);
+    }
+    if (isAllforyoung(url)) found.options = tagOptions(page.text);
     if (found.linkless) {
       // 카드 자료에는 글 번호만 있고 주소가 없다. 한 번 찾아 둔 주소 틀을 쓰고, 없으면 지금 찾는다. 끝내 못 찾으면 목록 주소로 연결한다.
       found.link = linkTemplate(rule?.link, page.url) ?? await findLink(found.items, page.url) ?? "-";
@@ -214,6 +243,11 @@ export function createApp({ db, env, fetchImpl = fetch, now = () => new Date() }
       url, method: found.method, count: found.items.length, items: found.items.slice(0, 8), pattern: found.pattern ?? null,
       candidates: found.candidates ?? [], pageTitle: found.pageTitle ?? "", robotsAllowed: allowed,
       linkareer: isLinkareer(url), interests: new URL(url).searchParams.getAll("filterBy_interestIDs").map(Number),
+      // 등록 화면에 보여 줄 분류 선택 버튼
+      filter: isLinkareer(url) && new URL(url).pathname.startsWith("/list/")
+        ? { label: "관심 분야 (링커리어)", options: Object.entries(LINKAREER_INTERESTS).map(([id, name]) => ({ id: +id, name })), selected: new URL(url).searchParams.getAll("filterBy_interestIDs").map(Number) }
+        : found.options?.length ? { label: "분류 (요즘것들)", options: found.options, selected: new URL(url).searchParams.getAll("tags").map(Number) } : null,
+      nameHint: isAllforyoung(url) ? `요즘것들 ${(found.pageTitle ?? "").split("|")[0].trim()}`.trim() : null,
     };
   }
 

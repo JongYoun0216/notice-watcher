@@ -217,6 +217,21 @@ function jsonRoots(html) {
   return roots;
 }
 
+/* 요즘것들(allforyoung): 분류 하나만 주소로 고를 수 있어서, 여러 분류를 고르면 분류마다 한 번씩 읽어 합친다. */
+export const isAllforyoung = (url) => /(^|\.)allforyoung\.com$/.test(new URL(url).hostname) && new URL(url).pathname.startsWith("/posts/");
+
+// 페이지 안 자료에서 분류 목록({ id, type, name } 묶음)을 찾는다
+export function tagOptions(html) {
+  let best = [];
+  const walk = (v, depth) => {
+    if (depth > 14 || !v || typeof v !== "object") return;
+    if (Array.isArray(v) && v.length >= 3 && v.length > best.length && v.every((e) => isObj(e) && Number.isInteger(e.id) && typeof e.name === "string" && typeof e.type === "string" && Object.keys(e).length <= 4)) best = v;
+    for (const x of Array.isArray(v) ? v : Object.values(v)) walk(x, depth + 1);
+  };
+  for (const root of jsonRoots(html)) walk(root, 0);
+  return best.map((e) => ({ id: e.id, name: clean(e.name).slice(0, 30) }));
+}
+
 function jsonDate(v) {
   if (typeof v === "number" && v > 1e9) v = new Date(v < 1e11 ? v * 1000 : v).toISOString();
   if (typeof v !== "string") return null;

@@ -21,6 +21,7 @@ export interface Preview {
   url: string; method: string; count: number; items: PreviewItem[]; pattern: string | null;
   candidates: { pattern: string; count: number; sample: string[] }[]; pageTitle: string; robotsAllowed: boolean;
   linkareer: boolean; interests: number[];
+  filter: { label: string; options: { id: number; name: string }[]; selected: number[] } | null; nameHint: string | null;
 }
 export type Icon = IconSvgElement;
 

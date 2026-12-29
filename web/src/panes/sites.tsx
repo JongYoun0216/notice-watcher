@@ -31,7 +31,7 @@ const Chip = ({ pressed, onClick, children }: { pressed: boolean; onClick: () =>
   </button>
 );
 
-function AddSite({ data, refresh, notify }: Pick<SitesProps, "data" | "refresh" | "notify">) {
+function AddSite({ refresh, notify }: Pick<SitesProps, "refresh" | "notify">) {
   const [url, setUrl] = useState("");
   const [draft, setDraft] = useState<Preview | null>(null);
   const [rule, setRule] = useState<{ pattern: string } | null>(null);
@@ -46,7 +46,7 @@ function AddSite({ data, refresh, notify }: Pick<SitesProps, "data" | "refresh" 
     try {
       const p = await api<Preview>("/preview", "POST", { url: fresh ? url : draft?.url ?? url, ...extra });
       if (fresh || !draft) {
-        const guess = p.linkareer ? `링커리어 ${p.items[0]?.tags[0] ?? ""}` : p.pageTitle.split(/[|–—-]/)[0];
+        const guess = p.nameHint ?? (p.linkareer ? `링커리어 ${p.items[0]?.tags[0] ?? ""}` : p.pageTitle.split(/[|–—-]/)[0]);
         setForm((f) => ({ ...f, name: guess.trim().slice(0, 40) }));
       }
       setDraft(p); setUrl(p.url); setRule(extra.rule ?? null);
@@ -59,7 +59,7 @@ function AddSite({ data, refresh, notify }: Pick<SitesProps, "data" | "refresh" 
     if (!draft) return;
     setWorking("save");
     try {
-      await api("/sites", "POST", { url: draft.url, interests: draft.linkareer ? draft.interests : undefined, rule, ...form });
+      await api("/sites", "POST", { url: draft.url, interests: draft.filter ? draft.filter.selected : undefined, rule, ...form });
       reset();
       await refresh();
       notify("저장했습니다. 지금 있는 글은 읽은 것으로 두고, 다음에 올라오는 글부터 알려 드립니다.");
@@ -92,19 +92,19 @@ function AddSite({ data, refresh, notify }: Pick<SitesProps, "data" | "refresh" 
 
       {draft && (
         <>
-          {draft.linkareer && (
+          {draft.filter && (
             <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-semibold">관심 분야 (링커리어)</span>
+              <span className="text-xs font-semibold">{draft.filter.label}</span>
               <div className="flex flex-wrap gap-1.5">
-                {Object.entries(data.interests).map(([id, name]) => (
-                  <Chip
-                    key={id}
-                    pressed={draft.interests.includes(+id)}
-                    onClick={() => preview({ interests: draft.interests.includes(+id) ? draft.interests.filter((x) => x !== +id) : [...draft.interests, +id] })}
-                  >
-                    {name}
-                  </Chip>
-                ))}
+                <Chip pressed={draft.filter.selected.length === 0} onClick={() => preview({ interests: [] })}>전체</Chip>
+                {draft.filter.options.map(({ id, name }) => {
+                  const on = draft.filter!.selected.includes(id);
+                  return (
+                    <Chip key={id} pressed={on} onClick={() => preview({ interests: on ? draft.filter!.selected.filter((x) => x !== id) : [...draft.filter!.selected, id] })}>
+                      {name}
+                    </Chip>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -216,7 +216,7 @@ export function Sites(props: SitesProps) {
   const { data } = props;
   return (
     <div className="flex flex-col gap-3">
-      <AddSite data={data} refresh={props.refresh} notify={props.notify} />
+      <AddSite refresh={props.refresh} notify={props.notify} />
       <div className="flex flex-col overflow-hidden rounded-xl border border-border/40 bg-background/50">
         <div className="flex items-center justify-between border-b border-border/40 bg-muted/30 px-3 py-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">등록한 사이트</span>
