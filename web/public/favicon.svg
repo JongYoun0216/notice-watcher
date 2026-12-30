@@ -1,16 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <style>
-    .board { fill: #14161a; }
-    .line { fill: #ffffff; }
-    .dot { fill: #1c3fd1; }
+    .mark { fill: #1c3fd1; }
     @media (prefers-color-scheme: dark) {
-      .board { fill: #ffffff; }
-      .line { fill: #14161a; }
-      .dot { fill: #7d97ff; }
+      .mark { fill: #8aa2ff; }
     }
   </style>
-  <path class="board" d="M22 8H39.25A12 12 0 0 0 56 24.75V42A14 14 0 0 1 42 56H22A14 14 0 0 1 8 42V22A14 14 0 0 1 22 8Z"/>
-  <circle class="dot" cx="49" cy="15" r="7.5"/>
-  <rect class="line" x="18" y="31" width="17" height="5" rx="2.5"/>
-  <rect class="line" x="18" y="41" width="28" height="5" rx="2.5"/>
+  <g class="mark">
+    <path fill-rule="evenodd" d="M18 13A5 5 0 0 1 23 8H36V15A3 3 0 0 0 39 18H46V30C46 38 48 43 54 47H10C16 43 18 38 18 30ZM26 24H33A2 2 0 0 1 33 28H26A2 2 0 0 1 26 24ZM26 32H38A2 2 0 0 1 38 36H26A2 2 0 0 1 26 32Z"/>
+    <path opacity="0.5" d="M36 8L46 18H39A3 3 0 0 1 36 15Z"/>
+    <circle cx="32" cy="54.5" r="4.75"/>
+  </g>
 </svg>
