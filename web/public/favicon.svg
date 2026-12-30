@@ -1,6 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#1c3fd1"/>
-  <path fill="#fff" d="M16 6.5a6.2 6.2 0 0 0-6.2 6.2v3.9l-1.9 3.5a.9.9 0 0 0 .8 1.4h14.6a.9.9 0 0 0 .8-1.4l-1.9-3.5v-3.9A6.2 6.2 0 0 0 16 6.5z"/>
-  <path fill="#fff" d="M13.2 23.3a2.8 2.8 0 0 0 5.6 0z"/>
-  <circle cx="23.5" cy="8.5" r="3.6" fill="#ff5a4d" stroke="#1c3fd1" stroke-width="1.6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .board { fill: #14161a; }
+    .line { fill: #ffffff; }
+    .dot { fill: #1c3fd1; }
+    @media (prefers-color-scheme: dark) {
+      .board { fill: #ffffff; }
+      .line { fill: #14161a; }
+      .dot { fill: #7d97ff; }
+    }
+  </style>
+  <path class="board" d="M22 8H39.25A12 12 0 0 0 56 24.75V42A14 14 0 0 1 42 56H22A14 14 0 0 1 8 42V22A14 14 0 0 1 22 8Z"/>
+  <circle class="dot" cx="49" cy="15" r="7.5"/>
+  <rect class="line" x="18" y="31" width="17" height="5" rx="2.5"/>
+  <rect class="line" x="18" y="41" width="28" height="5" rx="2.5"/>
 </svg>

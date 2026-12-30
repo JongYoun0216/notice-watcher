@@ -2,6 +2,7 @@ import React from "react";
 import { motion, AnimatePresence, LayoutGroup } from "motion/react";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { cn } from "@/lib/utils";
+import { Logo } from "@/components/ui/logo";
 
 export interface SidebarTab {
   id: string;
@@ -35,8 +36,11 @@ export function SidebarLayout({ brand, status, tabs, activeId, onSelect, childre
   return (
     <div className="min-h-dvh bg-background antialiased md:grid md:grid-cols-[17rem_minmax(0,1fr)]">
       <aside className="sticky top-0 z-30 flex flex-col border-b border-border/60 bg-background md:h-dvh md:border-b-0 md:border-r">
-        <div className="flex items-baseline justify-between gap-3 px-5 pb-1 pt-4 md:pt-7">
-          <span className="text-base font-extrabold tracking-tight text-foreground">{brand}</span>
+        <div className="flex items-center justify-between gap-3 px-5 pb-1 pt-4 md:pt-7">
+          <span className="flex items-center gap-2 text-base font-extrabold tracking-tight text-foreground">
+            <Logo className="shrink-0" />
+            {brand}
+          </span>
           {status && <span className="text-xs tabular-nums text-muted-foreground">{status}</span>}
         </div>
 
