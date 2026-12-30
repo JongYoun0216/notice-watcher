@@ -1,13 +1,9 @@
+<!-- 탭 아이콘용 작은 크기 판: 밝은 탭과 어두운 탭 모두에서 보이도록 파란 바탕에 흰 그림을 올리고, 글 줄은 굵은 한 줄로 줄였다. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <style>
-    .mark { fill: #1c3fd1; }
-    @media (prefers-color-scheme: dark) {
-      .mark { fill: #8aa2ff; }
-    }
-  </style>
-  <g class="mark">
-    <path fill-rule="evenodd" d="M18 13A5 5 0 0 1 23 8H36V15A3 3 0 0 0 39 18H46V30C46 38 48 43 54 47H10C16 43 18 38 18 30ZM26 24H33A2 2 0 0 1 33 28H26A2 2 0 0 1 26 24ZM26 32H38A2 2 0 0 1 38 36H26A2 2 0 0 1 26 32Z"/>
-    <path opacity="0.5" d="M36 8L46 18H39A3 3 0 0 1 36 15Z"/>
-    <circle cx="32" cy="54.5" r="4.75"/>
+  <rect width="64" height="64" rx="15" fill="#2a50ea"/>
+  <g fill="#fff" transform="translate(32 32) scale(0.9) translate(-32 -33.6)">
+    <path fill-rule="evenodd" d="M18 13A5 5 0 0 1 23 8H36V15A3 3 0 0 0 39 18H46V30C46 38 48 43 54 47H10C16 43 18 38 18 30ZM25 26.5H39A2.75 2.75 0 0 1 39 32H25A2.75 2.75 0 0 1 25 26.5Z"/>
+    <path opacity="0.55" d="M36 8L46 18H39A3 3 0 0 1 36 15Z"/>
+    <circle cx="32" cy="54.5" r="5.2"/>
   </g>
 </svg>
